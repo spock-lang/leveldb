@@ -103,14 +103,19 @@ class Block::Iter : public Iterator {
     return DecodeFixed32(data_ + restarts_ + index * sizeof(uint32_t));
   }
 
-  void SeekToRestartPoint(uint32_t index) {
+  bool SeekToRestartPoint(uint32_t index) {
     key_.clear();
     restart_index_ = index;
     // current_ will be fixed by ParseNextKey();
 
     // ParseNextKey() starts at the end of value_, so set value_ accordingly
     uint32_t offset = GetRestartPoint(index);
+    if (offset > restarts_) {
+      CorruptionError();
+      return false;
+    }
     value_ = Slice(data_ + offset, 0);
+    return true;
   }
 
  public:
@@ -156,7 +161,9 @@ class Block::Iter : public Iterator {
       restart_index_--;
     }
 
-    SeekToRestartPoint(restart_index_);
+    if (!SeekToRestartPoint(restart_index_)) {
+      return;
+    }
     do {
       // Loop until end of current entry hits the start of original entry
     } while (ParseNextKey() && NextEntryOffset() < original);
@@ -188,6 +195,10 @@ class Block::Iter : public Iterator {
     while (left < right) {
       uint32_t mid = (left + right + 1) / 2;
       uint32_t region_offset = GetRestartPoint(mid);
+      if (region_offset >= restarts_) {
+        CorruptionError();
+        return;
+      }
       uint32_t shared, non_shared, value_length;
       const char* key_ptr =
           DecodeEntry(data_ + region_offset, data_ + restarts_, &shared,
@@ -214,7 +225,9 @@ class Block::Iter : public Iterator {
     assert(current_key_compare == 0 || Valid());
     bool skip_seek = left == restart_index_ && current_key_compare < 0;
     if (!skip_seek) {
-      SeekToRestartPoint(left);
+      if (!SeekToRestartPoint(left)) {
+        return;
+      }
     }
     // Linear search (within restart block) for first key >= target
     while (true) {
@@ -228,12 +241,16 @@ class Block::Iter : public Iterator {
   }
 
   void SeekToFirst() override {
-    SeekToRestartPoint(0);
+    if (!SeekToRestartPoint(0)) {
+      return;
+    }
     ParseNextKey();
   }
 
   void SeekToLast() override {
-    SeekToRestartPoint(num_restarts_ - 1);
+    if (!SeekToRestartPoint(num_restarts_ - 1)) {
+      return;
+    }
     while (ParseNextKey() && NextEntryOffset() < restarts_) {
       // Keep skipping
     }
